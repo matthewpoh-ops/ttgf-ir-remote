@@ -79,11 +79,20 @@ module tt_um_matthewpoh_ir_remote (
   reg [10:0] tick;        // clock ticks into the current unit
   reg [6:0]  units_left;  // units left in the current state
   reg [4:0]  bit_count;   // which of the 32 bits we are on
-  reg [31:0] frame;       // bits still to send; bit 0 goes next
-  reg [7:0]  address;
+  reg [7:0]  address;     // set by LOAD_ADDR
+  reg [7:0]  tx_address;  // snapshots taken at SEND, so the switches can
+  reg [7:0]  tx_command;  // change while the frame is still going out
 
   wire unit_done  = (tick == UNIT_LAST);
   wire state_done = unit_done && (units_left == 7'd1);
+
+  // The bit going out now. Rather than store all 32 bits, work each one out:
+  //   bit_count 0-7 address, 8-15 address inverted,
+  //            16-23 command, 24-31 command inverted.
+  // So bit_count[4] picks the byte, bit_count[3] says "inverted",
+  // and bit_count[2:0] picks the bit within the byte.
+  wire [7:0] tx_byte = bit_count[4] ? tx_command : tx_address;
+  wire       tx_bit  = tx_byte[bit_count[2:0]] ^ bit_count[3];
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -91,8 +100,9 @@ module tt_um_matthewpoh_ir_remote (
       tick       <= 11'd0;
       units_left <= 7'd0;
       bit_count  <= 5'd0;
-      frame      <= 32'd0;
       address    <= 8'd0;
+      tx_address <= 8'd0;
+      tx_command <= 8'd0;
     end else begin
 
       if (load_pressed)
@@ -100,8 +110,8 @@ module tt_um_matthewpoh_ir_remote (
 
       if (state == S_IDLE) begin
         if (send_pressed) begin
-          // Take a snapshot now, so changing the switches mid-frame is harmless.
-          frame      <= {~ui_in, ui_in, ~address, address};
+          tx_address <= address;
+          tx_command <= ui_in;
           bit_count  <= 5'd0;
           tick       <= 11'd0;
           units_left <= LEAD_MARK_UNITS;
@@ -125,10 +135,9 @@ module tt_um_matthewpoh_ir_remote (
             end
             S_BIT_MARK: begin
               state      <= S_BIT_SPACE;
-              units_left <= frame[0] ? ONE_SPACE_UNITS : ZERO_SPACE_UNITS;
+              units_left <= tx_bit ? ONE_SPACE_UNITS : ZERO_SPACE_UNITS;
             end
             S_BIT_SPACE: begin
-              frame      <= {1'b0, frame[31:1]};  // move the next bit into place
               units_left <= 7'd1;
               if (bit_count == 5'd31) begin
                 state <= S_STOP_MARK;
